@@ -176,22 +176,27 @@ func (l *Linux) filesystemType(ctx context.Context, target string) (string, erro
 
 func (l *Linux) FindDevice(ctx context.Context, volumeID string, hintedPath string) (string, error) {
 	// Nobus currently exposes attached block devices through QEMU-derived by-id names.
-	candidates := deviceCandidates(volumeID, hintedPath)
 	deadline := time.NewTimer(deviceWaitTimeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(deviceWaitInterval)
 	defer ticker.Stop()
 	for {
-		for _, candidate := range candidates {
-			if candidate == "" {
-				continue
-			}
+		for _, candidate := range deviceCandidates(volumeID) {
 			resolved, err := filepath.EvalSymlinks(candidate)
 			if err == nil {
 				return resolved, nil
 			}
 			if !os.IsNotExist(err) {
 				return "", fmt.Errorf("resolve device %s: %w", candidate, err)
+			}
+		}
+		if hintedPath != "" {
+			resolved, err := filepath.EvalSymlinks(hintedPath)
+			if err == nil && serialMatchesVolume(blockDeviceSerial(resolved), volumeID) {
+				return resolved, nil
+			}
+			if err != nil && !os.IsNotExist(err) {
+				return "", fmt.Errorf("resolve device %s: %w", hintedPath, err)
 			}
 		}
 		select {
@@ -202,6 +207,14 @@ func (l *Linux) FindDevice(ctx context.Context, volumeID string, hintedPath stri
 		case <-ticker.C:
 		}
 	}
+}
+
+func blockDeviceSerial(device string) string {
+	serial, err := os.ReadFile(filepath.Join("/sys/class/block", filepath.Base(device), "serial"))
+	if err != nil {
+		return ""
+	}
+	return string(serial)
 }
 
 func (l *Linux) run(ctx context.Context, command string, args ...string) error {

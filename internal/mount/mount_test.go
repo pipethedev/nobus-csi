@@ -47,14 +47,39 @@ func TestFake_FindDevice_UsesHint(t *testing.T) {
 	}
 }
 
-func TestDeviceCandidates_IncludesQEMUNames(t *testing.T) {
-	got := deviceCandidates("vol-1", "/dev/vdb")
+func TestDeviceCandidates_IncludesTruncatedVirtioSerial(t *testing.T) {
+	got := deviceCandidates("6b8b7b66-3e8b-41af-8359-2d31289b9b88")
 	want := []string{
-		"/dev/vdb",
+		"/dev/disk/by-id/virtio-6b8b7b66-3e8b-41af-8359-2d31289b9b88",
+		"/dev/disk/by-id/virtio-6b8b7b66-3e8b-41af-8",
+		"/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_6b8b7b66-3e8b-41af-8359-2d31289b9b88",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("expected %v, got %v", want, got)
+	}
+}
+
+func TestDeviceCandidates_ShortIDHasNoTruncatedLink(t *testing.T) {
+	got := deviceCandidates("vol-1")
+	want := []string{
 		"/dev/disk/by-id/virtio-vol-1",
 		"/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_vol-1",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("expected %v, got %v", want, got)
+	}
+}
+
+func TestSerialMatchesVolume(t *testing.T) {
+	volumeID := "6b8b7b66-3e8b-41af-8359-2d31289b9b88"
+	cases := map[string]bool{
+		"6b8b7b66-3e8b-41af-8\n": true,
+		"":                       true,
+		"79eae8ac-a405-4395-9":   false,
+	}
+	for serial, want := range cases {
+		if got := serialMatchesVolume(serial, volumeID); got != want {
+			t.Fatalf("serialMatchesVolume(%q) = %v, want %v", serial, got, want)
+		}
 	}
 }
