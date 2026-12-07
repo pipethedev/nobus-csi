@@ -2,6 +2,8 @@ package mount
 
 import (
 	"context"
+	"errors"
+	"os"
 	"slices"
 	"testing"
 )
@@ -73,13 +75,28 @@ func TestDeviceCandidates_ShortIDHasNoTruncatedLink(t *testing.T) {
 func TestSerialMatchesVolume(t *testing.T) {
 	volumeID := "6b8b7b66-3e8b-41af-8359-2d31289b9b88"
 	cases := map[string]bool{
+		volumeID:                 true,
 		"6b8b7b66-3e8b-41af-8\n": true,
-		"":                       true,
+		"":                       false,
+		" \n":                    false,
+		"6b8b7b66":               false,
 		"79eae8ac-a405-4395-9":   false,
 	}
 	for serial, want := range cases {
 		if got := serialMatchesVolume(serial, volumeID); got != want {
 			t.Fatalf("serialMatchesVolume(%q) = %v, want %v", serial, got, want)
+		}
+	}
+}
+
+func TestUnreadableOrEmptySerialIsRefused(t *testing.T) {
+	for _, readErr := range []error{nil, os.ErrPermission, os.ErrNotExist} {
+		err := verifyDeviceSerial("vol-1", []string{"serial", "device/serial"}, func(string) ([]byte, error) { return nil, readErr })
+		if err == nil {
+			t.Fatal("missing identity was trusted")
+		}
+		if readErr != nil && !errors.Is(err, readErr) {
+			t.Fatalf("lost serial read failure: %v", err)
 		}
 	}
 }
