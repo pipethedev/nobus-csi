@@ -1,7 +1,9 @@
 package mount
 
 import (
+	"fmt"
 	"path/filepath"
+	"strings"
 
 	kmount "k8s.io/mount-utils"
 )
@@ -23,4 +25,19 @@ func deviceMountStatus(infos []kmount.MountInfo, target string, major int, minor
 		}
 	}
 	return status
+}
+
+// parseMountSource reads findmnt's "SOURCE FSTYPE" line. A bind mount of a
+// subdirectory lists its source as /dev/vdb[/dir], so the bracketed path is dropped.
+func parseMountSource(output string) (string, string, error) {
+	fields := strings.Fields(output)
+	if len(fields) == 0 {
+		return "", "", fmt.Errorf("findmnt returned no mount source")
+	}
+	device, _, _ := strings.Cut(fields[0], "[")
+	fsType := ""
+	if len(fields) > 1 {
+		fsType = fields[1]
+	}
+	return device, fsType, nil
 }

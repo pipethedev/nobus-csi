@@ -269,3 +269,17 @@ func TestNodePublishVolume_StaleBindIsReplaced(t *testing.T) {
 		t.Fatalf("expected the stale bind to be detached once, got %d", mounter.detaches)
 	}
 }
+
+func TestNodeExpandVolume_ReportsTheGrownDeviceSize(t *testing.T) {
+	driver := New(testConfig(), cloud.NewFake(cloud.InstanceMetadata{InstanceID: "server-1"}), mount.NewFake())
+	resp, err := driver.NodeExpandVolume(context.Background(), &csi.NodeExpandVolumeRequest{
+		VolumeId:   "vol-1",
+		VolumePath: "/target",
+	})
+	if err != nil {
+		t.Fatalf("expand volume: %v", err)
+	}
+	if resp.GetCapacityBytes() != 1<<30 {
+		t.Fatalf("expected the device size from the mounter, got %d", resp.GetCapacityBytes())
+	}
+}

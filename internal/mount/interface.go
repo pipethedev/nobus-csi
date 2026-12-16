@@ -9,7 +9,7 @@ type Mounter interface {
 	Unmount(ctx context.Context, target string) error
 	Stats(ctx context.Context, target string, block bool) (Stats, error)
 	IsBlock(ctx context.Context, target string) (bool, error)
-	Expand(ctx context.Context, target string, fsType string) error
+	Expand(ctx context.Context, target string, fsType string) (int64, error)
 	FindDevice(ctx context.Context, volumeID string, hintedPath string) (string, error)
 	DeviceMountStatus(ctx context.Context, target string, device string) (MountStatus, error)
 	Detach(ctx context.Context, target string) error

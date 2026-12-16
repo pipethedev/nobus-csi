@@ -176,10 +176,11 @@ func (d *Driver) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVolume
 			fsType = cmp.Or(mount.GetFsType(), defaultFSType)
 		}
 	}
-	if err := d.mount.Expand(ctx, req.GetVolumePath(), fsType); err != nil {
+	capacityBytes, err := d.mount.Expand(ctx, req.GetVolumePath(), fsType)
+	if err != nil {
 		return nil, statusError(err)
 	}
-	return &csi.NodeExpandVolumeResponse{CapacityBytes: req.GetCapacityRange().GetRequiredBytes()}, nil
+	return &csi.NodeExpandVolumeResponse{CapacityBytes: capacityBytes}, nil
 }
 
 func (d *Driver) NodeGetCapabilities(_ context.Context, _ *csi.NodeGetCapabilitiesRequest) (*csi.NodeGetCapabilitiesResponse, error) {
