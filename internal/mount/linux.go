@@ -3,10 +3,12 @@
 package mount
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +22,7 @@ const (
 	deviceWaitInterval = 500 * time.Millisecond
 	deviceWaitTimeout  = 2 * time.Minute
 	mountInfoPath      = "/proc/self/mountinfo"
+	sectorBytes        = 512
 )
 
 type Linux struct {
@@ -169,32 +172,50 @@ func (l *Linux) IsBlock(_ context.Context, target string) (bool, error) {
 	return info.Mode()&os.ModeDevice != 0, nil
 }
 
-func (l *Linux) Expand(ctx context.Context, target string, fsType string) error {
-	actual, err := l.filesystemType(ctx, target)
+// Expand grows the filesystem mounted at target to fill its device and returns the
+// device size. resize2fs needs the device, while xfs_growfs needs the mount point.
+func (l *Linux) Expand(ctx context.Context, target string, fsType string) (int64, error) {
+	device, actualType, err := l.mountSource(ctx, target)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	selected := fsType
-	if actual != "" {
-		selected = actual
-	}
-	switch selected {
+	switch cmp.Or(actualType, fsType) {
 	case "ext4", "ext3", "ext2":
-		return l.run(ctx, "resize2fs", target)
+		err = l.run(ctx, "resize2fs", device)
 	case "xfs":
-		return l.run(ctx, "xfs_growfs", target)
+		err = l.run(ctx, "xfs_growfs", target)
 	default:
-		return fmt.Errorf("unsupported filesystem %q", selected)
+		return 0, fmt.Errorf("unsupported filesystem %q", cmp.Or(actualType, fsType))
 	}
+	if err != nil {
+		return 0, err
+	}
+	return deviceSizeBytes(device)
 }
 
-func (l *Linux) filesystemType(ctx context.Context, target string) (string, error) {
-	cmd := l.exec.CommandContext(ctx, "findmnt", "-n", "-o", "FSTYPE", "--target", target)
+func (l *Linux) mountSource(ctx context.Context, target string) (string, string, error) {
+	cmd := l.exec.CommandContext(ctx, "findmnt", "-n", "-o", "SOURCE,FSTYPE", "--target", target)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return "", fmt.Errorf("detect filesystem for %s: %w: %s", target, err, string(output))
+		return "", "", fmt.Errorf("find mount source for %s: %w: %s", target, err, string(output))
 	}
-	return strings.TrimSpace(string(output)), nil
+	return parseMountSource(string(output))
+}
+
+func deviceSizeBytes(device string) (int64, error) {
+	resolved, err := filepath.EvalSymlinks(device)
+	if err != nil {
+		return 0, fmt.Errorf("resolve device %s: %w", device, err)
+	}
+	sectors, err := os.ReadFile(filepath.Join("/sys/class/block", filepath.Base(resolved), "size"))
+	if err != nil {
+		return 0, fmt.Errorf("read size of %s: %w", resolved, err)
+	}
+	count, err := strconv.ParseInt(strings.TrimSpace(string(sectors)), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("parse size of %s: %w", resolved, err)
+	}
+	return count * sectorBytes, nil
 }
 
 func (l *Linux) FindDevice(ctx context.Context, volumeID string, hintedPath string) (string, error) {

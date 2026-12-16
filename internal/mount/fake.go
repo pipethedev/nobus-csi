@@ -50,8 +50,8 @@ func (f *Fake) IsBlock(context.Context, string) (bool, error) {
 	return false, nil
 }
 
-func (f *Fake) Expand(context.Context, string, string) error {
-	return nil
+func (f *Fake) Expand(context.Context, string, string) (int64, error) {
+	return 1 << 30, nil
 }
 
 func (f *Fake) FindDevice(_ context.Context, volumeID string, hintedPath string) (string, error) {

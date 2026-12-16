@@ -13,6 +13,7 @@ import (
 	"github.com/brimble/nobus-csi/internal/cloud"
 	"github.com/brimble/nobus-csi/internal/mount"
 	"github.com/container-storage-interface/spec/lib/go/csi"
+	"golang.org/x/sys/unix"
 )
 
 const markerFile = "marker"
@@ -91,6 +92,59 @@ func TestIntegrationNodeReplacesStaleMounts(t *testing.T) {
 	if got := readMarker(t, target); got != "attached" {
 		t.Fatalf("restaging a healthy mount changed what the target shows: %q", got)
 	}
+}
+
+// Run as root with: go test -tags integration -run Integration ./internal/driver/
+func TestIntegrationNodeExpandGrowsMountedExt4(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root for loop devices and mounts")
+	}
+	ctx := context.Background()
+	dir := t.TempDir()
+	disk := newLoopDisk(t, dir, "grow")
+	staging := filepath.Join(dir, "staging")
+	target := filepath.Join(dir, "target")
+	mounter := mount.New()
+	t.Cleanup(func() {
+		_ = mounter.Detach(ctx, target)
+		_ = mounter.Detach(ctx, staging)
+	})
+	if err := mounter.Stage(ctx, disk, staging, "ext4", nil); err != nil {
+		t.Fatalf("stage disk: %v", err)
+	}
+	if err := mounter.Publish(ctx, staging, target, false, false, nil); err != nil {
+		t.Fatalf("publish disk: %v", err)
+	}
+	before := filesystemBytes(t, target)
+
+	run(t, "truncate", "-s", "128M", filepath.Join(dir, "grow.img"))
+	run(t, "losetup", "-c", disk)
+
+	driver := New(testConfig(), cloud.NewFake(cloud.InstanceMetadata{InstanceID: "server-1"}), mounter)
+	resp, err := driver.NodeExpandVolume(ctx, &csi.NodeExpandVolumeRequest{
+		VolumeId:         "vol-1",
+		VolumePath:       target,
+		VolumeCapability: &csi.VolumeCapability{AccessType: mountAccess()},
+	})
+	if err != nil {
+		t.Fatalf("expand volume: %v", err)
+	}
+	if resp.GetCapacityBytes() != 128<<20 {
+		t.Fatalf("expected the grown device size 128 MiB, got %d", resp.GetCapacityBytes())
+	}
+	after := filesystemBytes(t, target)
+	if after < before+48<<20 {
+		t.Fatalf("filesystem did not grow: before %d after %d bytes", before, after)
+	}
+}
+
+func filesystemBytes(t *testing.T, path string) int64 {
+	t.Helper()
+	var stat unix.Statfs_t
+	if err := unix.Statfs(path, &stat); err != nil {
+		t.Fatalf("statfs %s: %v", path, err)
+	}
+	return int64(stat.Blocks) * int64(stat.Bsize)
 }
 
 func newLoopDisk(t *testing.T, dir string, name string) string {

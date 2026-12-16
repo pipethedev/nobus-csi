@@ -50,3 +50,33 @@ func TestDeviceMountStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestParseMountSource(t *testing.T) {
+	tests := []struct {
+		name       string
+		output     string
+		wantDevice string
+		wantFSType string
+	}{
+		{name: "staging mount", output: "/dev/vds ext4\n", wantDevice: "/dev/vds", wantFSType: "ext4"},
+		{name: "bind of a subdirectory", output: "/dev/vds[/data] ext4\n", wantDevice: "/dev/vds", wantFSType: "ext4"},
+		{name: "xfs", output: "/dev/vdc xfs", wantDevice: "/dev/vdc", wantFSType: "xfs"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			device, fsType, err := parseMountSource(test.output)
+			if err != nil {
+				t.Fatalf("parse %q: %v", test.output, err)
+			}
+			if device != test.wantDevice || fsType != test.wantFSType {
+				t.Fatalf("expected %s %s, got %s %s", test.wantDevice, test.wantFSType, device, fsType)
+			}
+		})
+	}
+}
+
+func TestParseMountSource_EmptyOutputFails(t *testing.T) {
+	if _, _, err := parseMountSource("  \n"); err == nil {
+		t.Fatalf("expected an error for empty findmnt output")
+	}
+}
