@@ -45,10 +45,13 @@ func readPath(path string) (Instance, error) {
 	if err := json.NewDecoder(file).Decode(&data); err != nil {
 		return Instance{}, fmt.Errorf("decode %s: %w", path, err)
 	}
+	var ds cloudInitDS
+	// cloud-init 26.2 redacts "ds" to a string for non-root readers; v1 still carries the instance.
+	_ = json.Unmarshal(data.DS, &ds)
 	instance := Instance{
-		ID:               cmp.Or(data.V1.InstanceID, data.V1.InstanceIDHyphen, data.DS.MetaData.InstanceID, data.DS.MetaData.InstanceIDHyphen),
-		AvailabilityZone: cmp.Or(data.V1.AvailabilityZone, data.V1.AvailabilityZoneHyphen, data.DS.MetaData.AvailabilityZone),
-		Region:           cmp.Or(data.V1.Region, data.DS.MetaData.Region),
+		ID:               cmp.Or(data.V1.InstanceID, data.V1.InstanceIDHyphen, ds.MetaData.InstanceID, ds.MetaData.InstanceIDHyphen),
+		AvailabilityZone: cmp.Or(data.V1.AvailabilityZone, data.V1.AvailabilityZoneHyphen, ds.MetaData.AvailabilityZone),
+		Region:           cmp.Or(data.V1.Region, ds.MetaData.Region),
 	}
 	if instance.ID == "" {
 		return Instance{}, fmt.Errorf("cloud-init instance id missing: %w", os.ErrInvalid)
@@ -57,8 +60,8 @@ func readPath(path string) (Instance, error) {
 }
 
 type cloudInitData struct {
-	V1 cloudInitV1 `json:"v1"`
-	DS cloudInitDS `json:"ds"`
+	V1 cloudInitV1     `json:"v1"`
+	DS json.RawMessage `json:"ds"`
 }
 
 type cloudInitV1 struct {
