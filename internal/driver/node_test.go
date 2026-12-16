@@ -125,6 +125,9 @@ func TestNodePublishVolume_RestartedDriverLeavesExistingMount(t *testing.T) {
 			},
 		},
 	}
+	if err := mounter.Stage(context.Background(), "/dev/disk/by-id/virtio-vol-1", "/staging", "ext4", nil); err != nil {
+		t.Fatalf("stage volume: %v", err)
+	}
 	first := New(testConfig(), provider, mounter)
 	if _, err := first.NodePublishVolume(context.Background(), req); err != nil {
 		t.Fatalf("publish volume: %v", err)
@@ -166,5 +169,103 @@ func TestNodePublishVolume_BlockModeResolvesDevice(t *testing.T) {
 	}
 	if !mounted {
 		t.Fatalf("expected block target to be mounted")
+	}
+}
+
+type detachCountingMounter struct {
+	*mount.Fake
+	detaches int
+}
+
+func (m *detachCountingMounter) Detach(ctx context.Context, target string) error {
+	m.detaches++
+	return m.Fake.Detach(ctx, target)
+}
+
+func stageRequest(devicePath string) *csi.NodeStageVolumeRequest {
+	return &csi.NodeStageVolumeRequest{
+		VolumeId:          "vol-1",
+		StagingTargetPath: "/staging",
+		PublishContext:    map[string]string{"device_path": devicePath},
+		VolumeCapability: &csi.VolumeCapability{
+			AccessType: mountAccess(),
+			AccessMode: &csi.VolumeCapability_AccessMode{
+				Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
+			},
+		},
+	}
+}
+
+func TestNodeStageVolume_StaleMountIsReplaced(t *testing.T) {
+	mounter := &detachCountingMounter{Fake: mount.NewFake()}
+	if err := mounter.Stage(context.Background(), "/dev/vdr", "/staging", "ext4", nil); err != nil {
+		t.Fatalf("leave stale mount: %v", err)
+	}
+	driver := New(testConfig(), cloud.NewFake(cloud.InstanceMetadata{InstanceID: "server-1"}), mounter)
+	if _, err := driver.NodeStageVolume(context.Background(), stageRequest("/dev/vdh")); err != nil {
+		t.Fatalf("stage volume: %v", err)
+	}
+	mountStatus, err := mounter.DeviceMountStatus(context.Background(), "/staging", "/dev/vdh")
+	if err != nil {
+		t.Fatalf("inspect staging mount: %v", err)
+	}
+	if mountStatus != mount.MountedFromDevice {
+		t.Fatalf("expected staging path to hold the attached disk, got status %d", mountStatus)
+	}
+	if mounter.detaches != 1 {
+		t.Fatalf("expected the stale mount to be detached once, got %d", mounter.detaches)
+	}
+}
+
+func TestNodeStageVolume_HealthyMountIsNotDetached(t *testing.T) {
+	mounter := &detachCountingMounter{Fake: mount.NewFake()}
+	driver := New(testConfig(), cloud.NewFake(cloud.InstanceMetadata{InstanceID: "server-1"}), mounter)
+	for range 2 {
+		if _, err := driver.NodeStageVolume(context.Background(), stageRequest("/dev/vdh")); err != nil {
+			t.Fatalf("stage volume: %v", err)
+		}
+	}
+	if mounter.detaches != 0 {
+		t.Fatalf("expected a healthy mount to be left alone, got %d detaches", mounter.detaches)
+	}
+}
+
+func TestNodePublishVolume_StaleBindIsReplaced(t *testing.T) {
+	ctx := context.Background()
+	mounter := &detachCountingMounter{Fake: mount.NewFake()}
+	if err := mounter.Stage(ctx, "/dev/vdr", "/old-staging", "ext4", nil); err != nil {
+		t.Fatalf("leave stale staging mount: %v", err)
+	}
+	if err := mounter.Publish(ctx, "/old-staging", "/target", false, false, nil); err != nil {
+		t.Fatalf("leave stale bind: %v", err)
+	}
+	if err := mounter.Stage(ctx, "/dev/vdh", "/staging", "ext4", nil); err != nil {
+		t.Fatalf("stage attached disk: %v", err)
+	}
+	driver := New(testConfig(), cloud.NewFake(cloud.InstanceMetadata{InstanceID: "server-1"}), mounter)
+	_, err := driver.NodePublishVolume(ctx, &csi.NodePublishVolumeRequest{
+		VolumeId:          "vol-1",
+		TargetPath:        "/target",
+		StagingTargetPath: "/staging",
+		PublishContext:    map[string]string{"device_path": "/dev/vdh"},
+		VolumeCapability: &csi.VolumeCapability{
+			AccessType: mountAccess(),
+			AccessMode: &csi.VolumeCapability_AccessMode{
+				Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("publish volume: %v", err)
+	}
+	mountStatus, err := mounter.DeviceMountStatus(ctx, "/target", "/dev/vdh")
+	if err != nil {
+		t.Fatalf("inspect target mount: %v", err)
+	}
+	if mountStatus != mount.MountedFromDevice {
+		t.Fatalf("expected target to expose the attached disk, got status %d", mountStatus)
+	}
+	if mounter.detaches != 1 {
+		t.Fatalf("expected the stale bind to be detached once, got %d", mounter.detaches)
 	}
 }

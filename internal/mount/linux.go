@@ -19,6 +19,7 @@ import (
 const (
 	deviceWaitInterval = 500 * time.Millisecond
 	deviceWaitTimeout  = 2 * time.Minute
+	mountInfoPath      = "/proc/self/mountinfo"
 )
 
 type Linux struct {
@@ -102,6 +103,28 @@ func (l *Linux) Unmount(ctx context.Context, target string) error {
 	}
 	if err := l.mounter.Unmount(target); err != nil {
 		return fmt.Errorf("unmount %s: %w", target, err)
+	}
+	return nil
+}
+
+func (l *Linux) DeviceMountStatus(_ context.Context, target string, device string) (MountStatus, error) {
+	var stat unix.Stat_t
+	if err := unix.Stat(device, &stat); err != nil {
+		return NotMounted, fmt.Errorf("stat device %s: %w", device, err)
+	}
+	infos, err := kmount.ParseMountInfo(mountInfoPath)
+	if err != nil {
+		return NotMounted, fmt.Errorf("read mount table: %w", err)
+	}
+	rdev := uint64(stat.Rdev)
+	return deviceMountStatus(infos, target, int(unix.Major(rdev)), int(unix.Minor(rdev))), nil
+}
+
+// Detach lazily unmounts target. A stale mount's device is gone, so a regular unmount
+// can block on writes that will never complete.
+func (l *Linux) Detach(_ context.Context, target string) error {
+	if err := unix.Unmount(target, unix.MNT_DETACH); err != nil {
+		return fmt.Errorf("detach %s: %w", target, err)
 	}
 	return nil
 }

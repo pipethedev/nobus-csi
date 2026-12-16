@@ -11,6 +11,8 @@ type Mounter interface {
 	IsBlock(ctx context.Context, target string) (bool, error)
 	Expand(ctx context.Context, target string, fsType string) error
 	FindDevice(ctx context.Context, volumeID string, hintedPath string) (string, error)
+	DeviceMountStatus(ctx context.Context, target string, device string) (MountStatus, error)
+	Detach(ctx context.Context, target string) error
 }
 
 type Stats struct {
