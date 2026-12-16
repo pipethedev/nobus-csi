@@ -4,9 +4,11 @@ package mount
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -106,8 +108,8 @@ func (l *Linux) Unmount(ctx context.Context, target string) error {
 	return nil
 }
 
-func (l *Linux) Stats(_ context.Context, target string, block bool) (Stats, error) {
-	info, err := os.Stat(target)
+func (l *Linux) Stats(ctx context.Context, target string, block bool) (Stats, error) {
+	_, err := os.Stat(target)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return Stats{}, fmt.Errorf("volume path %s: %w", target, os.ErrNotExist)
@@ -115,7 +117,15 @@ func (l *Linux) Stats(_ context.Context, target string, block bool) (Stats, erro
 		return Stats{}, fmt.Errorf("stat volume path %s: %w", target, err)
 	}
 	if block {
-		return Stats{TotalBytes: info.Size()}, nil
+		output, err := l.exec.CommandContext(ctx, "blockdev", "--getsize64", target).CombinedOutput()
+		if err != nil {
+			return Stats{}, fmt.Errorf("read block capacity: %w: %s", err, output)
+		}
+		size, err := strconv.ParseInt(strings.TrimSpace(string(output)), 10, 64)
+		if err != nil || size <= 0 {
+			return Stats{}, fmt.Errorf("invalid block capacity %q: %w", output, errors.Join(cloud.ErrUnavailable, err))
+		}
+		return Stats{TotalBytes: size}, nil
 	}
 	var stat unix.Statfs_t
 	if err := unix.Statfs(target, &stat); err != nil {
@@ -143,7 +153,7 @@ func (l *Linux) IsBlock(_ context.Context, target string) (bool, error) {
 		}
 		return false, fmt.Errorf("stat volume path %s: %w", target, err)
 	}
-	return info.Mode()&os.ModeDevice != 0, nil
+	return info.Mode()&os.ModeDevice != 0 && info.Mode()&os.ModeCharDevice == 0, nil
 }
 
 func (l *Linux) Expand(ctx context.Context, target string, fsType string) error {
@@ -175,46 +185,53 @@ func (l *Linux) filesystemType(ctx context.Context, target string) (string, erro
 }
 
 func (l *Linux) FindDevice(ctx context.Context, volumeID string, hintedPath string) (string, error) {
-	// Nobus currently exposes attached block devices through QEMU-derived by-id names.
 	deadline := time.NewTimer(deviceWaitTimeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(deviceWaitInterval)
 	defer ticker.Stop()
+	candidates := deviceCandidates(volumeID)
+	if hintedPath != "" {
+		candidates = append(candidates, hintedPath)
+	}
+	var identityErr error
 	for {
-		for _, candidate := range deviceCandidates(volumeID) {
+		for _, candidate := range candidates {
 			resolved, err := filepath.EvalSymlinks(candidate)
-			if err == nil {
-				return resolved, nil
+			if os.IsNotExist(err) {
+				continue
 			}
-			if !os.IsNotExist(err) {
+			if err != nil {
 				return "", fmt.Errorf("resolve device %s: %w", candidate, err)
 			}
-		}
-		if hintedPath != "" {
-			resolved, err := filepath.EvalSymlinks(hintedPath)
-			if err == nil && serialMatchesVolume(blockDeviceSerial(resolved), volumeID) {
+			if err := verifyBlockDevice(resolved, volumeID); err == nil {
 				return resolved, nil
-			}
-			if err != nil && !os.IsNotExist(err) {
-				return "", fmt.Errorf("resolve device %s: %w", hintedPath, err)
+			} else {
+				identityErr = err
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return "", fmt.Errorf("wait for device %s: %w", volumeID, cloud.ErrUnavailable)
+			return "", fmt.Errorf("wait for verified device %s: %w", volumeID, errors.Join(ctx.Err(), identityErr))
 		case <-deadline.C:
-			return "", fmt.Errorf("wait for device %s: %w", volumeID, cloud.ErrUnavailable)
+			return "", fmt.Errorf("wait for verified device %s: %w", volumeID, errors.Join(cloud.ErrUnavailable, identityErr))
 		case <-ticker.C:
 		}
 	}
 }
 
-func blockDeviceSerial(device string) string {
-	serial, err := os.ReadFile(filepath.Join("/sys/class/block", filepath.Base(device), "serial"))
+func verifyBlockDevice(device, volumeID string) error {
+	info, err := os.Stat(device)
 	if err != nil {
-		return ""
+		return fmt.Errorf("inspect block device %s: %w", device, err)
 	}
-	return string(serial)
+	if info.Mode()&os.ModeDevice == 0 || info.Mode()&os.ModeCharDevice != 0 {
+		return fmt.Errorf("not a block device %s: %w", device, cloud.ErrInvalid)
+	}
+	var paths []string
+	for _, suffix := range []string{"serial", "device/serial"} {
+		paths = append(paths, filepath.Join("/sys/class/block", filepath.Base(device), suffix))
+	}
+	return verifyDeviceSerial(volumeID, paths, os.ReadFile)
 }
 
 func (l *Linux) run(ctx context.Context, command string, args ...string) error {

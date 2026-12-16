@@ -22,6 +22,12 @@ func (d *Driver) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRe
 	if capability == nil {
 		return nil, status.Error(codes.InvalidArgument, "volume capability is required")
 	}
+	if capability.GetBlock() != nil {
+		if _, err := d.mount.FindDevice(ctx, req.GetVolumeId(), req.GetPublishContext()["device_path"]); err != nil {
+			return nil, statusError(err)
+		}
+		return &csi.NodeStageVolumeResponse{}, nil
+	}
 	mounted, err := d.mount.IsMounted(ctx, req.GetStagingTargetPath())
 	if err != nil {
 		return nil, statusError(err)
