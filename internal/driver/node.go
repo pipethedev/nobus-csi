@@ -3,13 +3,19 @@ package driver
 import (
 	"cmp"
 	"context"
+	"fmt"
 
+	"github.com/brimble/nobus-csi/internal/mount"
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-const defaultFSType = "ext4"
+const (
+	defaultFSType = "ext4"
+	// maxStaleMountLayers bounds how many stacked stale mounts are peeled off one path.
+	maxStaleMountLayers = 8
+)
 
 func (d *Driver) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
 	if req.GetVolumeId() == "" {
@@ -22,16 +28,16 @@ func (d *Driver) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRe
 	if capability == nil {
 		return nil, status.Error(codes.InvalidArgument, "volume capability is required")
 	}
-	mounted, err := d.mount.IsMounted(ctx, req.GetStagingTargetPath())
+	device, err := d.mount.FindDevice(ctx, req.GetVolumeId(), req.GetPublishContext()["device_path"])
+	if err != nil {
+		return nil, statusError(err)
+	}
+	mounted, err := d.deviceAlreadyMounted(ctx, req.GetStagingTargetPath(), device)
 	if err != nil {
 		return nil, statusError(err)
 	}
 	if mounted {
 		return &csi.NodeStageVolumeResponse{}, nil
-	}
-	device, err := d.mount.FindDevice(ctx, req.GetVolumeId(), req.GetPublishContext()["device_path"])
-	if err != nil {
-		return nil, statusError(err)
 	}
 	fsType := defaultFSType
 	flags := []string(nil)
@@ -69,30 +75,62 @@ func (d *Driver) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolu
 	if capability == nil {
 		return nil, status.Error(codes.InvalidArgument, "volume capability is required")
 	}
-	mounted, err := d.mount.IsMounted(ctx, req.GetTargetPath())
+	device, err := d.mount.FindDevice(ctx, req.GetVolumeId(), req.GetPublishContext()["device_path"])
+	if err != nil {
+		return nil, statusError(err)
+	}
+	block := capability.GetBlock() != nil
+	mounted, err := d.publishedAlready(ctx, req.GetTargetPath(), device, block)
 	if err != nil {
 		return nil, statusError(err)
 	}
 	if mounted {
 		return &csi.NodePublishVolumeResponse{}, nil
 	}
-	block := capability.GetBlock() != nil
 	flags := []string(nil)
 	if mount := capability.GetMount(); mount != nil {
 		flags = mount.GetMountFlags()
 	}
 	source := req.GetStagingTargetPath()
 	if block {
-		device, err := d.mount.FindDevice(ctx, req.GetVolumeId(), req.GetPublishContext()["device_path"])
-		if err != nil {
-			return nil, statusError(err)
-		}
 		source = device
 	}
 	if err := d.mount.Publish(ctx, source, req.GetTargetPath(), req.GetReadonly(), block, flags); err != nil {
 		return nil, statusError(err)
 	}
 	return &csi.NodePublishVolumeResponse{}, nil
+}
+
+// publishedAlready reports whether target already exposes device. A block target is a
+// bind of the device node itself, so its mount table entry names devtmpfs rather than
+// the disk and is only checked for presence.
+func (d *Driver) publishedAlready(ctx context.Context, target string, device string, block bool) (bool, error) {
+	if block {
+		return d.mount.IsMounted(ctx, target)
+	}
+	return d.deviceAlreadyMounted(ctx, target, device)
+}
+
+// deviceAlreadyMounted reports whether target already holds device. Any other mount
+// there is left from a disk detached underneath it, and reusing it hands the workload a
+// filesystem whose every read fails with EIO, so it is detached first.
+func (d *Driver) deviceAlreadyMounted(ctx context.Context, target string, device string) (bool, error) {
+	for range maxStaleMountLayers {
+		mountStatus, err := d.mount.DeviceMountStatus(ctx, target, device)
+		if err != nil {
+			return false, err
+		}
+		switch mountStatus {
+		case mount.NotMounted:
+			return false, nil
+		case mount.MountedFromDevice:
+			return true, nil
+		}
+		if err := d.mount.Detach(ctx, target); err != nil {
+			return false, err
+		}
+	}
+	return false, fmt.Errorf("%s still holds another device after %d detaches", target, maxStaleMountLayers)
 }
 
 func (d *Driver) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpublishVolumeRequest) (*csi.NodeUnpublishVolumeResponse, error) {

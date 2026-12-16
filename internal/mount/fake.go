@@ -60,3 +60,30 @@ func (f *Fake) FindDevice(_ context.Context, volumeID string, hintedPath string)
 	}
 	return "/dev/disk/by-id/virtio-" + volumeID, nil
 }
+
+func (f *Fake) DeviceMountStatus(_ context.Context, target string, device string) (MountStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	source, ok := f.mounted[target]
+	if !ok {
+		return NotMounted, nil
+	}
+	for {
+		next, ok := f.mounted[source]
+		if !ok {
+			break
+		}
+		source = next
+	}
+	if source == device {
+		return MountedFromDevice, nil
+	}
+	return MountedFromOtherDevice, nil
+}
+
+func (f *Fake) Detach(_ context.Context, target string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.mounted, target)
+	return nil
+}
