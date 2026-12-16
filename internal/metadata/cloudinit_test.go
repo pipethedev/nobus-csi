@@ -25,6 +25,24 @@ func TestReadPath_CloudInitV1_ReturnsInstance(t *testing.T) {
 	}
 }
 
+func TestReadPath_RedactedDS_ReturnsV1Instance(t *testing.T) {
+	path := writeMetadata(t, `{
+		"ds": "redacted for non-root user",
+		"v1": {
+			"availability_zone": "nova",
+			"instance_id": "server-3",
+			"region": null
+		}
+	}`)
+	instance, err := readPath(path)
+	if err != nil {
+		t.Fatalf("read metadata: %v", err)
+	}
+	if instance.ID != "server-3" || instance.AvailabilityZone != "nova" || instance.Region != "" {
+		t.Fatalf("unexpected instance: %+v", instance)
+	}
+}
+
 func TestReadPath_ConfigDriveFallback_ReturnsInstance(t *testing.T) {
 	path := writeMetadata(t, `{
 		"ds": {
