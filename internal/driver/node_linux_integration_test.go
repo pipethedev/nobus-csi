@@ -18,6 +18,16 @@ import (
 
 const markerFile = "marker"
 
+// loopMounter does real mounts but takes the disk it is told to use. Loop devices have no
+// serial, so FindDevice would refuse them; the mount package tests cover that check.
+type loopMounter struct {
+	mount.Mounter
+}
+
+func (loopMounter) FindDevice(_ context.Context, _ string, hintedPath string) (string, error) {
+	return hintedPath, nil
+}
+
 // Run as root with: go test -tags integration -run Integration ./internal/driver/
 func TestIntegrationNodeReplacesStaleMounts(t *testing.T) {
 	if os.Geteuid() != 0 {
@@ -32,7 +42,7 @@ func TestIntegrationNodeReplacesStaleMounts(t *testing.T) {
 
 	staging := filepath.Join(dir, "staging")
 	target := filepath.Join(dir, "target")
-	mounter := mount.New()
+	mounter := loopMounter{mount.New()}
 	t.Cleanup(func() {
 		_ = mounter.Detach(ctx, target)
 		_ = mounter.Detach(ctx, staging)

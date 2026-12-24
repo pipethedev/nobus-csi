@@ -32,6 +32,9 @@ func (d *Driver) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRe
 	if err != nil {
 		return nil, statusError(err)
 	}
+	if capability.GetBlock() != nil {
+		return &csi.NodeStageVolumeResponse{}, nil
+	}
 	mounted, err := d.deviceAlreadyMounted(ctx, req.GetStagingTargetPath(), device)
 	if err != nil {
 		return nil, statusError(err)
