@@ -220,10 +220,19 @@ func (d *Driver) NodeGetInfo(ctx context.Context, _ *csi.NodeGetInfoRequest) (*c
 	if len(segments) > 0 {
 		resp.AccessibleTopology = &csi.Topology{Segments: segments}
 	}
-	if metadata.MaxVolumesPerNode > 0 {
-		resp.MaxVolumesPerNode = metadata.MaxVolumesPerNode
-	}
+	resp.MaxVolumesPerNode = volumeLimit(d.config.MaxVolumesPerNode, metadata.MaxVolumesPerNode)
 	return resp, nil
+}
+
+// volumeLimit returns the smaller of the known limits, or 0 when neither is known.
+func volumeLimit(configured int64, provider int64) int64 {
+	if configured <= 0 {
+		return max(provider, 0)
+	}
+	if provider <= 0 {
+		return configured
+	}
+	return min(configured, provider)
 }
 
 func nodeAvailabilityZone(metadataZone string, configuredZone string) string {

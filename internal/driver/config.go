@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 )
 
 const (
@@ -35,7 +36,10 @@ type Config struct {
 	VolumeType             string
 	MinimumVolumeBytes     int64
 	VolumeGranularityBytes int64
-	Logger                 *slog.Logger
+	// MaxVolumesPerNode is how many volumes the scheduler may place on one node.
+	// Zero reports no limit; a negative value is refused by Validate.
+	MaxVolumesPerNode int64
+	Logger            *slog.Logger
 }
 
 func ConfigFromEnv() Config {
@@ -56,6 +60,7 @@ func ConfigFromEnv() Config {
 		VolumeType:             os.Getenv("NOBUS_VOLUME_TYPE"),
 		MinimumVolumeBytes:     DefaultMinimumVolumeBytes,
 		VolumeGranularityBytes: DefaultVolumeGranularityBytes,
+		MaxVolumesPerNode:      envVolumeLimit("NOBUS_MAX_VOLUMES_PER_NODE"),
 		Logger:                 slog.New(slog.NewJSONHandler(os.Stdout, nil)),
 	}
 }
@@ -73,7 +78,24 @@ func (c Config) Validate() error {
 	if c.Mode != ModeController && c.Mode != ModeNode && c.Mode != ModeAll {
 		return fmt.Errorf("unsupported mode %q", c.Mode)
 	}
+	if c.MaxVolumesPerNode < 0 {
+		return fmt.Errorf("NOBUS_MAX_VOLUMES_PER_NODE must be a positive whole number")
+	}
 	return nil
+}
+
+// envVolumeLimit returns 0 when the variable is unset and -1 when it is set to anything
+// but a positive whole number, so that a typo stops the driver instead of removing the limit.
+func envVolumeLimit(key string) int64 {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return 0
+	}
+	limit, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || limit < 1 {
+		return -1
+	}
+	return limit
 }
 
 func envString(key string, fallback string) string {

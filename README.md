@@ -58,6 +58,7 @@ The Nobus API key lives in Nomad itself via `nomad var put nobus/csi api_key=...
 | `NOBUS_ALLOW_FAKE` | no | `false` | Enables the in-memory fake provider and allows node/all mode on non-Linux hosts for local tests only. Without this flag, node/all mode refuses to start on non-Linux so a real provider cannot be paired with a fake mounter. Do not set this in Nomad or Kubernetes. |
 | `NOBUS_DRIVER_NAME` | no | `csi.nobus.io` | CSI driver name. |
 | `NOBUS_DRIVER_VERSION` | no | `0.1.0` | Version shown by Nomad and Kubernetes health tooling. |
+| `NOBUS_MAX_VOLUMES_PER_NODE` | no | none | Volumes the scheduler may place on one node, as a positive whole number. Unset reports no limit. Any other value stops the driver. |
 
 ## Nomad
 
